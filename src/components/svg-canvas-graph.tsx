@@ -59,6 +59,8 @@ const connectableNodesType = [
     MiscNodeType.GzmtrLineBadge,
 ];
 
+const SNAP_TARGET_TIMING_THRESHOLD_MS = 4;
+
 const SvgCanvas = () => {
     const dispatch = useRootDispatch();
     const graph = React.useRef(window.graph);
@@ -319,12 +321,19 @@ const SvgCanvas = () => {
             setPointerOffset({ dx, dy });
 
             // snap detection: find the closest connectable node within LINE_SNAP_RADIUS
+            const snapTimingStart = performance.now();
             const cursorX = graph.current.getNodeAttribute(active, 'x') - dx;
             const cursorY = graph.current.getNodeAttribute(active, 'y') - dy;
             let bestNode: NodeId | null = null;
             let bestDist = LINE_SNAP_RADIUS;
+            let pass1Ms = 0;
+            let pass2Ms = 0;
+            let domHitMs = 0;
+            let stnCoreCount = 0;
+            let outlineSampleCount = 0;
 
             // pass 1: center-point distance snap, covers all connectable node types which don't have stn_core_* elements (e.g. virtual nodes)
+            const pass1Start = performance.now();
             graph.current.forEachNode((nodeId, attrs) => {
                 if (nodeId === active) return;
                 if (!connectableNodesType.includes(attrs.type)) return;
@@ -334,12 +343,15 @@ const SvgCanvas = () => {
                     bestNode = nodeId as NodeId;
                 }
             });
+            pass1Ms = performance.now() - pass1Start;
 
             // pass 2: outline-based snap for stn_core_* elements (more accurate for non-circular shapes)
+            const pass2Start = performance.now();
             svgCanvasRef.current ??= document.getElementById('canvas') as SVGSVGElement | null;
             if (svgCanvasRef.current) {
                 const svgRect = svgCanvasRef.current.getBoundingClientRect();
                 const stnCoreElems = document.querySelectorAll<SVGGraphicsElement>('[id^="stn_core_"]');
+                stnCoreCount = stnCoreElems.length;
                 stnCoreElems.forEach(stnCoreEl => {
                     const nodeId = stnCoreEl.id.slice('stn_core_'.length) as NodeId;
                     if (nodeId === active) return;
@@ -366,10 +378,15 @@ const SvgCanvas = () => {
                         const totalLength = stnCoreEl.getTotalLength();
                         if (totalLength > 0) {
                             const sampleCount = Math.max(20, Math.ceil(totalLength / 10));
+                            outlineSampleCount += sampleCount;
                             for (let i = 0; i < sampleCount; i++) {
                                 const pt = stnCoreEl.getPointAtLength((i / sampleCount) * totalLength);
                                 const gp = toGraph(pt.x, pt.y);
-                                const dist = Math.hypot(gp.x - cursorX, gp.y - cursorY);
+                                const dx = gp.x - cursorX;
+                                if (dx > bestDist || dx < -bestDist) continue;
+                                const dy = gp.y - cursorY;
+                                if (dy > bestDist || dy < -bestDist) continue;
+                                const dist = Math.hypot(dx, dy);
                                 if (dist < bestDist) {
                                     bestDist = dist;
                                     bestNode = nodeId;
@@ -386,7 +403,9 @@ const SvgCanvas = () => {
                         const wy1 = Math.min(p0.y, p1.y),
                             wy2 = Math.max(p0.y, p1.y);
                         const ddx = Math.max(wx1 - cursorX, 0, cursorX - wx2);
+                        if (ddx > bestDist) return;
                         const ddy = Math.max(wy1 - cursorY, 0, cursorY - wy2);
+                        if (ddy > bestDist) return;
                         const dist = Math.hypot(ddx, ddy);
                         if (dist < bestDist) {
                             bestDist = dist;
@@ -395,9 +414,11 @@ const SvgCanvas = () => {
                     }
                 });
             }
+            pass2Ms = performance.now() - pass2Start;
             setSnapTarget(bestNode);
 
             // DOM hit-testing: check if cursor is directly over a connectable element
+            const domHitStart = performance.now();
             const prefixes = ['stn_core_', 'virtual_circle_', 'misc_node_connectable_'];
             const elems = document.elementsFromPoint(e.clientX, e.clientY);
             const id = elems.at(0)?.attributes?.getNamedItem('id')?.value;
@@ -407,6 +428,20 @@ const SvgCanvas = () => {
                 setDomHitTarget(hitTarget);
             } else {
                 setDomHitTarget(null);
+            }
+            domHitMs = performance.now() - domHitStart;
+
+            const totalMs = performance.now() - snapTimingStart;
+            if (import.meta.env.DEV && totalMs >= SNAP_TARGET_TIMING_THRESHOLD_MS) {
+                console.log('[snapTarget timing]', {
+                    totalMs: Number(totalMs.toFixed(2)),
+                    pass1Ms: Number(pass1Ms.toFixed(2)),
+                    pass2Ms: Number(pass2Ms.toFixed(2)),
+                    domHitMs: Number(domHitMs.toFixed(2)),
+                    stnCoreCount,
+                    outlineSampleCount,
+                    bestNode,
+                });
             }
         }
     });
