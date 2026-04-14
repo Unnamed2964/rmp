@@ -2,7 +2,13 @@ import rmgRuntime from '@railmapgen/rmg-runtime';
 import { nanoid } from 'nanoid';
 import React from 'react';
 import useEvent from 'react-use-event-hook';
-import { LINE_SNAP_RADIUS, NODES_MOVE_DISTANCE, SnapLine, SnapPoint } from '../constants/canvas';
+import {
+    LINE_SNAP_PASS2_CANDIDATE_LIMIT,
+    LINE_SNAP_RADIUS,
+    NODES_MOVE_DISTANCE,
+    SnapLine,
+    SnapPoint,
+} from '../constants/canvas';
 import { Events, getLinePathAndStyle, LineId, MiscNodeId, NodeId, StnId } from '../constants/constants';
 import { LinePathType, LineStyleType } from '../constants/lines';
 import { MiscNodeType } from '../constants/nodes';
@@ -59,7 +65,7 @@ const connectableNodesType = [
     MiscNodeType.GzmtrLineBadge,
 ];
 
-const SNAP_TARGET_TIMING_THRESHOLD_MS = 4;
+const SNAP_TARGET_TIMING_THRESHOLD_MS = 1;
 
 const SvgCanvas = () => {
     const dispatch = useRootDispatch();
@@ -326,6 +332,7 @@ const SvgCanvas = () => {
             const cursorY = graph.current.getNodeAttribute(active, 'y') - dy;
             let bestNode: NodeId | null = null;
             let bestDist = LINE_SNAP_RADIUS;
+            const pass2Candidates: Array<{ nodeId: NodeId; dist: number }> = [];
             let pass1Ms = 0;
             let pass2Ms = 0;
             let domHitMs = 0;
@@ -342,6 +349,20 @@ const SvgCanvas = () => {
                     bestDist = dist;
                     bestNode = nodeId as NodeId;
                 }
+
+                if (dist >= LINE_SNAP_RADIUS) return;
+
+                const candidate = { nodeId: nodeId as NodeId, dist };
+                let insertAt = pass2Candidates.findIndex(item => dist < item.dist);
+                if (insertAt === -1) {
+                    insertAt = pass2Candidates.length;
+                }
+                if (insertAt < LINE_SNAP_PASS2_CANDIDATE_LIMIT) {
+                    pass2Candidates.splice(insertAt, 0, candidate);
+                    if (pass2Candidates.length > LINE_SNAP_PASS2_CANDIDATE_LIMIT) {
+                        pass2Candidates.pop();
+                    }
+                }
             });
             pass1Ms = performance.now() - pass1Start;
 
@@ -350,13 +371,10 @@ const SvgCanvas = () => {
             svgCanvasRef.current ??= document.getElementById('canvas') as SVGSVGElement | null;
             if (svgCanvasRef.current) {
                 const svgRect = svgCanvasRef.current.getBoundingClientRect();
-                const stnCoreElems = document.querySelectorAll<SVGGraphicsElement>('[id^="stn_core_"]');
-                stnCoreCount = stnCoreElems.length;
-                stnCoreElems.forEach(stnCoreEl => {
-                    const nodeId = stnCoreEl.id.slice('stn_core_'.length) as NodeId;
-                    if (nodeId === active) return;
-                    if (!graph.current.hasNode(nodeId)) return;
-                    if (!connectableNodesType.includes(graph.current.getNodeAttribute(nodeId, 'type'))) return;
+                pass2Candidates.forEach(({ nodeId }) => {
+                    const stnCoreEl = document.getElementById(`stn_core_${nodeId}`) as SVGGraphicsElement | null;
+                    if (!stnCoreEl) return;
+                    stnCoreCount += 1;
 
                     const ctm = stnCoreEl.getScreenCTM();
                     if (!ctm) return;
@@ -417,6 +435,7 @@ const SvgCanvas = () => {
             pass2Ms = performance.now() - pass2Start;
             setSnapTarget(bestNode);
 
+            /*
             // DOM hit-testing: check if cursor is directly over a connectable element
             const domHitStart = performance.now();
             const prefixes = ['stn_core_', 'virtual_circle_', 'misc_node_connectable_'];
@@ -430,6 +449,9 @@ const SvgCanvas = () => {
                 setDomHitTarget(null);
             }
             domHitMs = performance.now() - domHitStart;
+            */
+            domHitMs = 0;
+            setDomHitTarget(null);
 
             const totalMs = performance.now() - snapTimingStart;
             if (import.meta.env.DEV && totalMs >= SNAP_TARGET_TIMING_THRESHOLD_MS) {
@@ -438,6 +460,7 @@ const SvgCanvas = () => {
                     pass1Ms: Number(pass1Ms.toFixed(2)),
                     pass2Ms: Number(pass2Ms.toFixed(2)),
                     domHitMs: Number(domHitMs.toFixed(2)),
+                    pass2CandidateCount: pass2Candidates.length,
                     stnCoreCount,
                     outlineSampleCount,
                     bestNode,

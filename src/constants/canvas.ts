@@ -6,6 +6,9 @@ export const NODES_MOVE_DISTANCE = 5;
 // SVG-unit radius within which the line tool snaps to a connectable node.
 export const LINE_SNAP_RADIUS = 20;
 
+// Maximum number of center-distance candidates refined by outline-based snap detection.
+export const LINE_SNAP_PASS2_CANDIDATE_LIMIT = 10;
+
 /**
  * Structure for guide lines when dragging / moving the nodes.
  */
